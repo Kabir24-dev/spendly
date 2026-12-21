@@ -1,72 +1,72 @@
-import { useEffect } from "react";
-import { Stack, type ErrorBoundaryProps } from "expo-router";
-import { StatusBar } from "expo-status-bar";
-import * as SplashScreen from "expo-splash-screen";
-import {
-  useFonts,
-  SpaceGrotesk_600SemiBold,
-  SpaceGrotesk_700Bold,
-} from "@expo-google-fonts/space-grotesk";
-import {
-  Manrope_400Regular,
-  Manrope_500Medium,
-  Manrope_600SemiBold,
-  Manrope_700Bold,
-} from "@expo-google-fonts/manrope";
-import { SettingsProvider, useSettings } from "../context/SettingsContext";
-import { useExpensesHydrated } from "../hooks/useExpensesHydrated";
-import { colors } from "../theme/colors";
+import { useEffect } from 'react';
+import { ActivityIndicator, View, StyleSheet } from 'react-native';
+import { Stack, useRouter, useSegments } from 'expo-router';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AuthProvider, useAuth } from '../context/AuthContext';
+import { SettingsProvider } from '../context/SettingsContext';
+import { useExpenseStore } from '../store/expenseStore';
+import { colors } from '../theme/colors';
 
-SplashScreen.preventAutoHideAsync();
-
-// Inside the Provider, so it can ask whether the settings are loaded
-function Shell() {
-  const { ready } = useSettings();
-  const hydrated = useExpensesHydrated();
-  const done = ready && hydrated;
+function AuthGate() {
+  const { status, user } = useAuth();
+  const segments = useSegments();
+  const router = useRouter();
+  const loadExpenses = useExpenseStore((s) => s.loadExpenses);
+  const clearExpenses = useExpenseStore((s) => s.clearExpenses);
 
   useEffect(() => {
-    if (done) {
-      SplashScreen.hideAsync();
-    }
-  }, [done]);
+    if (status === 'loading') return;
 
-  if (!done) return null;
+    const inAuthGroup = segments[0] === '(auth)';
+
+    if (status === 'signedOut' && !inAuthGroup) {
+      router.replace('/(auth)/login');
+    } else if (status === 'signedIn' && inAuthGroup) {
+      router.replace('/(tabs)');
+    }
+  }, [status, segments, router]);
+
+  useEffect(() => {
+    if (status === 'signedIn' && user) {
+      loadExpenses();
+    } else if (status === 'signedOut') {
+      clearExpenses();
+    }
+  }, [status, user, loadExpenses, clearExpenses]);
+
+  if (status === 'loading') {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
 
   return (
-    <>
-      <StatusBar style="light" />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: colors.background },
-        }}
-      />
-    </>
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="(auth)" />
+      <Stack.Screen name="(tabs)" />
+    </Stack>
   );
-}
-import ErrorFallback from "../components/ErrorFallback";
-
-// Expo Router uses this when any screen below the layout crashes
-export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
-  return <ErrorFallback error={error} retry={retry} />;
 }
 
 export default function RootLayout() {
-  const [loaded, error] = useFonts({
-    SpaceGrotesk_600SemiBold,
-    SpaceGrotesk_700Bold,
-    Manrope_400Regular,
-    Manrope_500Medium,
-    Manrope_600SemiBold,
-    Manrope_700Bold,
-  });
-
-  if (!loaded && !error) return null;
-
   return (
-    <SettingsProvider>
-      <Shell />
-    </SettingsProvider>
+    <SafeAreaProvider>
+      <AuthProvider>
+        <SettingsProvider>
+          <AuthGate />
+        </SettingsProvider>
+      </AuthProvider>
+    </SafeAreaProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: colors.background,
+  },
+});

@@ -1,10 +1,9 @@
-import { useRef, type ComponentRef } from 'react';
+import { useRef, useState } from 'react';
 import {
   Alert,
   Modal,
   View,
   Text,
-  TextInput,
   Pressable,
   ScrollView,
   KeyboardAvoidingView,
@@ -14,47 +13,37 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import FormInput from './FormInput';
+import AuthInput from './AuthInput';
+import PrimaryButton from './PrimaryButton';
 import { expenseSchema, type ExpenseFormValues } from '../schemas/expenseSchema';
+import type { ExpenseInput } from '../api/expensesApi';
+import { toApiError } from '../api/errors';
 import type { Expense } from '../types/expense';
-import { categories, type IconName } from '../constants/categories';
+import { categories } from '../constants/categories';
 import { useSettings } from '../context/SettingsContext';
-import { newId } from '../utils/id';
+import { formatDay } from '../utils/format';
 import { colors } from '../theme/colors';
 import { spacing, radius } from '../theme/spacing';
 import { text } from '../theme/typography';
 
 type Props = {
-  onSave: (expense: Expense) => void;
+  initial?: Expense;
+  onSave: (input: ExpenseInput) => Promise<void>;
   onClose: () => void;
-  initial?: Expense; // present = edit mode, missing = add mode
 };
 
-const dayOptions = [
-  { label: 'Today', value: 0 },
-  { label: 'Yesterday', value: 1 },
-  { label: '2 days ago', value: 2 },
-];
-
-// How many whole days ago an ISO date is
 function daysSince(iso: string) {
-  const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.max(0, Math.round((start(new Date()) - start(new Date(iso))) / 86_400_000));
+  const day = (d: Date) =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.round((day(new Date()) - day(new Date(iso))) / 86_400_000);
 }
 
-function Label({ icon, children }: { icon: IconName; children: string }) {
-  return (
-    <View style={styles.labelRow}>
-      <Ionicons name={icon} size={16} color={colors.textMuted} />
-      <Text style={styles.label}>{children}</Text>
-    </View>
-  );
-}
-
-export default function ExpenseForm({ onSave, onClose, initial }: Props) {
+export default function ExpenseForm({ initial, onSave, onClose }: Props) {
   const { symbol } = useSettings();
-  const isEdit = initial !== undefined;
-  const initialDays = initial ? daysSince(initial.date) : 0;
+  const [saving, setSaving] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const busy = useRef(false);
+  const startDays = initial ? daysSince(initial.date) : 0;
 
   const {
     control,
@@ -66,92 +55,96 @@ export default function ExpenseForm({ onSave, onClose, initial }: Props) {
       title: initial?.title ?? '',
       amount: initial ? String(initial.amount) : '',
       category: initial?.category ?? 'food',
-      daysAgo: initialDays,
+      daysAgo: startDays,
       note: initial?.note ?? '',
     },
     mode: 'onTouched',
   });
 
-  const amountRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const noteRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const dayOptions = [
+    { label: 'Today', value: 0 },
+    { label: 'Yesterday', value: 1 },
+    { label: '2 days ago', value: 2 },
+  ];
+  if (initial && !dayOptions.some((d) => d.value === startDays)) {
+    dayOptions.push({ label: formatDay(initial.date), value: startDays });
+  }
 
-  // A flag that survives redraws without causing one: blocks a second tap on Save
-  const savedRef = useRef(false);
+  const onSubmit = async (values: ExpenseFormValues) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setServerError(null);
 
-  const onSubmit = (values: ExpenseFormValues) => {
-    if (savedRef.current) return;
-    savedRef.current = true;
-
-    // The date chips only reach 2 days back, so an older expense keeps its real date
-    // unless the person picks a chip
-    let isoDate: string;
-    if (initial && values.daysAgo === initialDays) {
-      isoDate = initial.date;
-    } else {
-      const date = new Date();
-      date.setDate(date.getDate() - values.daysAgo);
-      isoDate = date.toISOString();
+    let date = initial && values.daysAgo === startDays ? initial.date : '';
+    if (!date) {
+      const d = new Date();
+      d.setDate(d.getDate() - values.daysAgo);
+      date = d.toISOString();
     }
 
-    onSave({
-      id: initial?.id ?? newId(),
-      title: values.title,
-      amount: Number(values.amount),
-      category: values.category,
-      date: isoDate,
-      note: values.note || undefined,
-    });
+    try {
+      await onSave({
+        title: values.title,
+        amount: Number(values.amount),
+        category: values.category,
+        date,
+        note: values.note || undefined,
+      });
+      onClose();
+    } catch (e) {
+      setServerError(toApiError(e).message);
+      setSaving(false);
+      busy.current = false;
+    }
   };
 
   const submit = handleSubmit(onSubmit);
 
-  // Ask before throwing typed text away (used by the X button and the Android back button)
-  const requestClose = () => {
-    if (!isDirty) {
-      onClose();
-      return;
-    }
-    Alert.alert(isEdit ? 'Discard changes?' : 'Discard this expense?', 'What you typed will be lost.', [
+  const close = () => {
+    if (!isDirty) return onClose();
+    Alert.alert('Discard changes?', 'What you typed will be lost.', [
       { text: 'Keep editing', style: 'cancel' },
       { text: 'Discard', style: 'destructive', onPress: onClose },
     ]);
   };
 
   return (
-    <Modal visible animationType="slide" onRequestClose={requestClose}>
+    <Modal visible animationType="slide" onRequestClose={close}>
       <SafeAreaView style={styles.safe}>
         <KeyboardAvoidingView style={styles.flex} behavior="padding">
           <View style={styles.header}>
-            <Text style={styles.heading}>{isEdit ? 'Edit expense' : 'Add expense'}</Text>
-            <Pressable onPress={requestClose} hitSlop={10}>
+            <Text style={styles.heading}>
+              {initial ? 'Edit expense' : 'Add expense'}
+            </Text>
+            <Pressable onPress={close} hitSlop={10}>
               <Ionicons name="close" size={26} color={colors.textMain} />
             </Pressable>
           </View>
 
-          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-            <FormInput
+          <ScrollView
+            contentContainerStyle={styles.content}
+            keyboardShouldPersistTaps="handled"
+          >
+            {serverError ? <Text style={styles.error}>{serverError}</Text> : null}
+
+            <AuthInput
               control={control}
               name="title"
               label="Title"
               icon="pricetag"
               placeholder="Lunch with team"
-              returnKeyType="next"
-              onSubmitEditing={() => amountRef.current?.focus()}
             />
-
-            <FormInput
+            <AuthInput
               control={control}
               name="amount"
               label={`Amount (${symbol})`}
               icon="cash"
-              inputRef={amountRef}
               placeholder="250"
               keyboardType="decimal-pad"
-              returnKeyType="next"
-              onSubmitEditing={() => noteRef.current?.focus()}
             />
 
-            <Label icon="grid">Category</Label>
+            <Text style={styles.label}>Category</Text>
             <Controller
               control={control}
               name="category"
@@ -161,7 +154,10 @@ export default function ExpenseForm({ onSave, onClose, initial }: Props) {
                     <Pressable
                       key={c.id}
                       onPress={() => onChange(c.id)}
-                      style={[styles.chip, value === c.id && { borderColor: c.color }]}
+                      style={[
+                        styles.chip,
+                        value === c.id && { borderColor: c.color },
+                      ]}
                     >
                       <Ionicons name={c.icon} size={16} color={c.color} />
                       <Text style={styles.chipText}>{c.label}</Text>
@@ -171,7 +167,7 @@ export default function ExpenseForm({ onSave, onClose, initial }: Props) {
               )}
             />
 
-            <Label icon="calendar">Date</Label>
+            <Text style={styles.label}>Date</Text>
             <Controller
               control={control}
               name="daysAgo"
@@ -181,7 +177,10 @@ export default function ExpenseForm({ onSave, onClose, initial }: Props) {
                     <Pressable
                       key={d.value}
                       onPress={() => onChange(d.value)}
-                      style={[styles.chip, value === d.value && { borderColor: colors.primary }]}
+                      style={[
+                        styles.chip,
+                        value === d.value && { borderColor: colors.primary },
+                      ]}
                     >
                       <Text style={styles.chipText}>{d.label}</Text>
                     </Pressable>
@@ -190,21 +189,19 @@ export default function ExpenseForm({ onSave, onClose, initial }: Props) {
               )}
             />
 
-            <FormInput
+            <AuthInput
               control={control}
               name="note"
               label="Note (optional)"
               icon="document-text"
-              inputRef={noteRef}
               placeholder="With Ravi"
-              returnKeyType="done"
-              onSubmitEditing={() => submit()}
             />
 
-            <Pressable onPress={() => submit()} style={styles.button}>
-              <Ionicons name="checkmark" size={20} color={colors.onPrimary} />
-              <Text style={styles.buttonText}>{isEdit ? 'Save changes' : 'Save expense'}</Text>
-            </Pressable>
+            <PrimaryButton
+              title={initial ? 'Save changes' : 'Save expense'}
+              loading={saving}
+              onPress={() => submit()}
+            />
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -222,9 +219,13 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
   },
   heading: { ...text.h2, color: colors.textMain },
-  content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl, gap: spacing.md },
-  labelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  content: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.xxl,
+    gap: spacing.md,
+  },
   label: { ...text.label, color: colors.textMuted },
+  error: { ...text.bodySmall, color: colors.danger },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: {
     flexDirection: 'row',
@@ -238,15 +239,4 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
   },
   chipText: { ...text.label, color: colors.textMain },
-  button: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    minHeight: 52,
-    borderRadius: radius.md,
-    backgroundColor: colors.primary,
-    marginTop: spacing.sm,
-  },
-  buttonText: { ...text.button, color: colors.onPrimary },
 });

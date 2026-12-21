@@ -11,15 +11,20 @@ import { text } from '../theme/typography';
 
 type Props = {
   expense: Expense;
-  onDelete?: (id: string) => void; // optional: Home has no delete button
+  onEdit?: (expense: Expense) => void; // optional: Home has no edit tap
+  onDelete?: (id: string) => void;     // optional: Home has no delete button
 };
 
-function ExpenseRow({ expense, onDelete }: Props) {
+function ExpenseRow({ expense, onEdit, onDelete }: Props) {
   const category = getCategory(expense.category);
   const { money } = useSettings();
 
   return (
-    <View style={styles.row}>
+    <Pressable
+      onPress={onEdit ? () => onEdit(expense) : undefined}
+      disabled={!onEdit}
+      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+    >
       <View style={[styles.icon, { backgroundColor: `${category.color}26` }]}>
         <Ionicons name={category.icon} size={22} color={category.color} />
       </View>
@@ -38,7 +43,7 @@ function ExpenseRow({ expense, onDelete }: Props) {
           <Ionicons name="trash-outline" size={20} color={colors.danger} />
         </Pressable>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
@@ -55,6 +60,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     padding: spacing.md,
   },
+  pressed: { backgroundColor: colors.surfaceRaised },
   icon: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   middle: { flex: 1, gap: 2 },
   title: { ...text.label, fontSize: 16, color: colors.textMain },

@@ -1,77 +1,129 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { mockExpenses } from '../data/mockExpenses';
-import { parseStoredExpenses } from '../schemas/storedExpense';
-import { useStorageStatus } from './storageStatus';
+import * as expensesApi from '../api/expensesApi';
+import { toApiError } from '../api/errors';
 import type { Expense } from '../types/expense';
+
+const PAGE_SIZE = 15;
 
 type ExpenseState = {
   expenses: Expense[];
-  addExpense: (expense: Expense) => void;
-  updateExpense: (expense: Expense) => void; // new: replaces the expense with the same id
-  deleteExpense: (id: string) => void;
-  resetExpenses: () => void; // back to the examples
-  clearExpenses: () => void; // an empty list
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  page: number;
+  pageCount: number;
+  total: number;
+  loadExpenses: () => Promise<void>;
+  loadMoreExpenses: () => Promise<void>;
+  addExpense: (input: expensesApi.ExpenseInput) => Promise<void>;
+  updateExpense: (id: string, input: expensesApi.ExpenseInput) => Promise<void>;
+  deleteExpense: (id: string) => Promise<void>;
+  clearExpenses: () => void;
 };
 
-export const useExpenseStore = create<ExpenseState>()(
-  persist(
-    (set) => ({
-      expenses: mockExpenses,
+// Changes on logout so a late response for the previous user is ignored
+let session = 0;
 
-      addExpense: (expense) => set((state) => ({ expenses: [expense, ...state.expenses] })),
+export const useExpenseStore = create<ExpenseState>()((set, get) => ({
+  expenses: [],
+  loading: false,
+  loadingMore: false,
+  error: null,
+  page: 1,
+  pageCount: 1,
+  total: 0,
 
-      // map builds a NEW list, so React sees the change and persist saves it
-      updateExpense: (expense) =>
-        set((state) => ({
-          expenses: state.expenses.map((e) => (e.id === expense.id ? expense : e)),
-        })),
-
-      deleteExpense: (id) => set((state) => ({ expenses: state.expenses.filter((e) => e.id !== id) })),
-      resetExpenses: () => set({ expenses: mockExpenses }),
-      clearExpenses: () => set({ expenses: [] }),
-    }),
-    {
-      name: 'spendly-expenses',
-      version: 1,
-      storage: createJSONStorage(() => AsyncStorage),
-      partialize: (state) => ({ expenses: state.expenses }),
-      migrate: (persisted) => persisted as { expenses: Expense[] },
-
-      // Saved data must pass the schema before it enters the store
-      merge: (persisted, current) => {
-        if (persisted === undefined || persisted === null) return current;
-
-        const raw = (persisted as { expenses?: unknown }).expenses;
-        const { valid, expenses, dropped } = parseStoredExpenses(raw);
-
-        if (!valid) {
-          useStorageStatus
-            .getState()
-            .setProblem('Your saved expenses were in the wrong format, so the examples are shown.');
-          return current;
-        }
-
-        if (dropped > 0) {
-          useStorageStatus
-            .getState()
-            .setProblem(
-              `${dropped} saved ${dropped === 1 ? 'expense was' : 'expenses were'} damaged and skipped.`
-            );
-        }
-
-        return { ...current, expenses };
-      },
-
-      onRehydrateStorage: () => (_state, error) => {
-        if (error) {
-          console.warn('Could not load expenses', error);
-          useStorageStatus
-            .getState()
-            .markLoadFailed('Your saved expenses could not be loaded, so the examples are shown.');
-        }
-      },
+  loadExpenses: async () => {
+    const mine = session;
+    set({ loading: true, error: null });
+    try {
+      const res = await expensesApi.fetchExpensesPage(1, PAGE_SIZE);
+      if (mine === session) {
+        set({
+          expenses: res.items,
+          page: res.page,
+          pageCount: res.pageCount,
+          total: res.total,
+          loading: false,
+        });
+      }
+    } catch (e) {
+      if (mine === session) {
+        set({ error: toApiError(e).message, loading: false });
+      }
     }
-  )
-);
+  },
+
+  loadMoreExpenses: async () => {
+    const { loading, loadingMore, page, pageCount } = get();
+    if (loading || loadingMore || page >= pageCount) return;
+
+    const mine = session;
+    set({ loadingMore: true, error: null });
+    try {
+      const res = await expensesApi.fetchExpensesPage(page + 1, PAGE_SIZE);
+      if (mine === session) {
+        set((s) => {
+          const seen = new Set(s.expenses.map((item) => item.id));
+          const uniqueNew = res.items.filter((item) => !seen.has(item.id));
+          return {
+            expenses: [...s.expenses, ...uniqueNew],
+            page: res.page,
+            pageCount: res.pageCount,
+            total: res.total,
+            loadingMore: false,
+          };
+        });
+      }
+    } catch (e) {
+      if (mine === session) {
+        set({ error: toApiError(e).message, loadingMore: false });
+      }
+    }
+  },
+
+  addExpense: async (input) => {
+    const mine = session;
+    const created = await expensesApi.createExpense(input);
+    if (mine === session) {
+      set((s) => ({
+        expenses: [created, ...s.expenses],
+        total: s.total + 1,
+      }));
+    }
+  },
+
+  updateExpense: async (id, input) => {
+    const mine = session;
+    const changed = await expensesApi.updateExpense(id, input);
+    if (mine === session) {
+      set((s) => ({
+        expenses: s.expenses.map((e) => (e.id === id ? changed : e)),
+      }));
+    }
+  },
+
+  deleteExpense: async (id) => {
+    const mine = session;
+    await expensesApi.deleteExpense(id);
+    if (mine === session) {
+      set((s) => ({
+        expenses: s.expenses.filter((e) => e.id !== id),
+        total: Math.max(0, s.total - 1),
+      }));
+    }
+  },
+
+  clearExpenses: () => {
+    session += 1;
+    set({
+      expenses: [],
+      loading: false,
+      loadingMore: false,
+      error: null,
+      page: 1,
+      pageCount: 1,
+      total: 0,
+    });
+  },
+}));
